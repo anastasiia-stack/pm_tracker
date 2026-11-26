@@ -178,9 +178,14 @@ tr.oe>td{background:var(--err-bg);}tr.ar>td{background:var(--warn-bg);}tr.nt>td{
   <div class="pane" id="pane-tasks">
     <div class="card">
       <div class="ctitle">Задачі проекту</div>
-      <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap;">
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
         <button class="btn btn-jira" onclick="openModal()">Підтягнути з Jira</button>
         <span style="font-size:12px;color:var(--text2);">або додай вручну нижче</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap;">
+        <input type="text" id="key-search-input" placeholder="Введи Key через кому: TE1HW-123, TE1HW-130" style="flex:1;min-width:220px;max-width:400px;height:34px;padding:0 10px;border:0.5px solid var(--border2);border-radius:var(--r);font-size:13px;background:var(--bg2);color:var(--text);font-family:inherit;" onkeydown="if(event.key==='Enter')fetchByKeys()"/>
+        <button class="btn btn-o btn-sm" onclick="fetchByKeys()" style="height:34px;">🔍 Знайти по Key</button>
+        <span id="key-search-status" style="font-size:12px;color:var(--text2);"></span>
       </div>
       <div id="jstatus"></div>
       <div class="th"><span>Key</span><span>Назва</span><span>Виконавець</span><span>Статус</span><span>Original</span><span>Spent</span><span>Remaining</span><span></span></div>
@@ -213,7 +218,7 @@ tr.oe>td{background:var(--err-bg);}tr.ar>td{background:var(--warn-bg);}tr.nt>td{
         </div>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
-        <button class="btn btn-jira" onclick="fetchOvertime()">⏱ Підтягнути Overtime з Jira</button>
+        <button class="btn btn-jira" onclick="fetchOvertime(this)">⏱ Підтягнути Overtime з Jira</button>
         <span style="font-size:12px;color:var(--text2);">використовує збережені дані Jira</span>
       </div>
       <div id="ot-status"></div>
@@ -252,7 +257,7 @@ tr.oe>td{background:var(--err-bg);}tr.ar>td{background:var(--warn-bg);}tr.nt>td{
         </div>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
-        <button class="btn" style="background:var(--info-bg);color:var(--info);border-color:var(--info);" onclick="fetchOperational()">⚙ Підтягнути Operational з Jira</button>
+        <button class="btn" style="background:var(--info-bg);color:var(--info);border-color:var(--info);" onclick="fetchOperational(this)">⚙ Підтягнути Operational з Jira</button>
         <span style="font-size:12px;color:var(--text2);">використовує збережені дані Jira</span>
       </div>
       <div id="op-status"></div>
@@ -413,6 +418,45 @@ function fetchJira(){
     })
     .catch(function(e){errEl.innerHTML='<div class="err-msg">'+e.message+'</div>';})
     .finally(function(){btn.disabled=false;btn.textContent='Завантажити задачі';});
+}
+function fetchByKeys(){
+  var input=document.getElementById('key-search-input').value.trim();
+  var statusEl=document.getElementById('key-search-status');
+  if(!input){statusEl.textContent='Введи хоча б один Key.';return;}
+  if(!JC.domain||!JC.email||!JC.token){statusEl.innerHTML='<span style="color:var(--err);">Спочатку збережи дані Jira через кнопку "Підтягнути з Jira".</span>';return;}
+  var keys=input.split(/[\s,;]+/).map(function(k){return k.trim().toUpperCase();}).filter(Boolean);
+  if(!keys.length){statusEl.textContent='Невірний формат.';return;}
+  statusEl.innerHTML='<span style="color:var(--text2);">Шукаю '+keys.length+' задач...</span>';
+  var domain=JC.domain.replace(/^https?:\/\//,'').replace(/\/$/,'');
+  var auth=btoa(JC.email+':'+JC.token);
+  var jql='issueKey IN ('+keys.map(function(k){return '"'+k+'"';}).join(',')+')';
+  var jiraUrl='https://'+domain+'/rest/api/3/search/jql?jql='+encodeURIComponent(jql)+'&fields=summary,status,assignee,timetracking&maxResults=200';
+  var url='https://pmcheck.otkidach-anastasia23.workers.dev?url='+encodeURIComponent(jiraUrl);
+  fetch(url,{headers:{'Authorization':'Basic '+auth,'Accept':'application/json'}})
+    .then(function(r){
+      if(!r.ok)throw new Error('Jira error '+r.status);
+      return r.json();
+    })
+    .then(function(data){
+      var issues=data.issues||[];
+      if(!issues.length)throw new Error('Жодної задачі не знайдено. Перевір Key та права доступу.');
+      var added=0,updated=0;
+      issues.forEach(function(iss){
+        var tt=iss.fields.timetracking||{};
+        var sn=iss.fields.status&&iss.fields.status.name?iss.fields.status.name:'TO DO';
+        var newT={key:iss.key,summary:iss.fields.summary||'',assignee:(iss.fields.assignee&&iss.fields.assignee.displayName)||'',status:sn,original:Math.round((tt.originalEstimateSeconds||0)/360)/10,spent:Math.round((tt.timeSpentSeconds||0)/360)/10,_j:true};
+        var idx=S.tasks.findIndex(function(t){return t.key===iss.key;});
+        if(idx>=0){S.tasks[idx]=newT;updated++;}else{S.tasks.push(newT);added++;}
+      });
+      saveAll();renderTasks();
+      var parts=[];
+      if(added)parts.push('додано: '+added);
+      if(updated)parts.push('оновлено: '+updated);
+      var notFound=keys.filter(function(k){return !issues.find(function(i){return i.key===k;});});
+      statusEl.innerHTML='<span style="color:var(--ok);">✓ '+parts.join(', ')+'</span>'+(notFound.length?'<span style="color:var(--warn);margin-left:6px;">Не знайдено: '+notFound.join(', ')+'</span>':'');
+      setTimeout(function(){statusEl.textContent='';},6000);
+    })
+    .catch(function(e){statusEl.innerHTML='<span style="color:var(--err);">'+e.message+'</span>';});
 }
 function getSim(key){return S.simActions[key]||{op:'',hrs:0};}
 function setSim(key,field,val){if(!S.simActions[key])S.simActions[key]={op:'',hrs:0};S.simActions[key][field]=val;saveAll();report();}
@@ -852,7 +896,7 @@ function otWeekLabel(){
   var fmt=function(d){return d.getDate()+'.'+(d.getMonth()+1)+'.'+d.getFullYear();};
   return fmt(b.from)+' — '+fmt(b.to);
 }
-function fetchOvertime(){
+function fetchOvertime(btn){
   if(!JC.domain||!JC.email||!JC.token){
     document.getElementById('ot-status').innerHTML='<div class="err-msg">Спочатку введи дані Jira на вкладці Задачі → кнопка "Підтягнути з Jira".</div>';
     return;
@@ -863,7 +907,7 @@ function fetchOvertime(){
   var toTs=bounds.to.getTime();
   OT._fromTs=fromTs;
   OT._toTs=toTs;
-  var btn=event.target;btn.disabled=true;btn.textContent='Завантажую...';
+  btn.disabled=true;btn.textContent='Завантажую...';
   var st=document.getElementById('ot-status');
   st.innerHTML='<div style="color:var(--text2);font-size:13px;">Завантажую задачі OSP...</div>';
   var auth=btoa(JC.email+':'+JC.token);
@@ -913,7 +957,7 @@ function fetchOvertime(){
     .catch(function(e){
       document.getElementById('ot-status').innerHTML='<div class="err-msg">'+e.message+'</div>';
     })
-    .finally(function(){btn.disabled=false;btn.textContent='⏱ Підтягнути Overtime з Jira';});
+    .finally(function(){btn.disabled=false;btn.textContent='⏱ Підтягнути Overtime з Jira';btn=null;});
 }
 function toggleOtEntry(issKey,wlId){
   var k=issKey+'__'+wlId;
@@ -1091,7 +1135,7 @@ function processOpWorklogs(iss,allWl,totalCount){
     })
   };
 }
-function fetchOperational(){
+function fetchOperational(btn){
   if(!JC.domain||!JC.email||!JC.token){
     document.getElementById('op-status').innerHTML='<div class="err-msg">Спочатку введи дані Jira на вкладці Задачі.</div>';
     return;
@@ -1100,7 +1144,7 @@ function fetchOperational(){
   var bounds=opGetBounds();
   OP._fromTs=bounds.from.getTime();
   OP._toTs=bounds.to.getTime();
-  var btn=event.target;btn.disabled=true;btn.textContent='Завантажую...';
+  btn.disabled=true;btn.textContent='Завантажую...';
   var st=document.getElementById('op-status');
   st.innerHTML='<div style="color:var(--text2);font-size:13px;">Завантажую задачі OS...</div>';
   var auth=btoa(JC.email+':'+JC.token);
@@ -1141,7 +1185,7 @@ function fetchOperational(){
       if(total>0)setTimeout(function(){st.innerHTML='';},5000);
     })
     .catch(function(e){document.getElementById('op-status').innerHTML='<div class="err-msg">'+e.message+'</div>';})
-    .finally(function(){btn.disabled=false;btn.textContent='⚙ Підтягнути Operational з Jira';});
+    .finally(function(){btn.disabled=false;btn.textContent='⚙ Підтягнути Operational з Jira';btn=null;});
 }
 function toggleOpEntry(issKey,wlId){
   var k=issKey+'__'+wlId;
